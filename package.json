@@ -1,0 +1,1 @@
+{"name":"d-cris-beauty-api","version":"1.0.0","private":true,"scripts":{"start":"node server.cjs"},"dependencies":{"pg":"^8.13.0"},"engines":{"node":">=22"}}
