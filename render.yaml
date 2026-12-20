@@ -1,0 +1,18 @@
+# D' Cris Beauty Salón - private API database wiring.
+# Credentials are resolved by Render and are not stored in this repository.
+services:
+  - type: web
+    name: d-cris-beauty-api
+    runtime: node
+    repo: https://github.com/dawin1929/D-Cris-Beauty-Salon-
+    branch: main
+    region: virginia
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    autoDeployTrigger: commit
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: d-cris-beauty-salon-db
+          property: connectionString
