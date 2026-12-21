@@ -34,38 +34,63 @@ test('registration, login, logout, protected admin and one-time activation',asyn
   s.listen(0,'127.0.0.1'); await once(s,'listening');
   t.after(()=>s.close());
   const base='http://127.0.0.1:'+s.address().port;
-  async function call(path,{form,cookie,origin=ORIGIN}={}){
-    const headers={};if(cookie)headers.Cookie=cookie;
-    if(form){headers.Origin=origin;headers['Content-Type']='application/x-www-form-urlencoded';}
+  let csrfCookie='';
+  async function request(path,{form,cookie,origin=ORIGIN}={}){
+    const headers={}; headers.Cookie=[csrfCookie,cookie].filter(Boolean).join('; ');
+    if(form){if(origin!==null)headers.Origin=origin;headers['Content-Type']='application/x-www-form-urlencoded';}
     const r=await fetch(base+path,{method:form?'POST':'GET',headers,body:form?new URLSearchParams(form):undefined,redirect:'manual'});
+    for(const v of r.headers.getSetCookie()) {
+      if(v.startsWith('__Host-dcris_csrf='))csrfCookie=v.split(';')[0];
+    }
     return {status:r.status,body:await r.text(),headers:r.headers};
+  }
+  async function call(path,{form,cookie,origin=ORIGIN,csrf=true}={}){
+    if(form&&csrf) {
+      const page=await request(cookie?'/cuenta':'/login',{cookie});
+      const token=page.body.match(/name="_csrf" value="([A-Za-z0-9_-]{43})"/)?.[1];
+      assert.ok(token,'signed form token exists');
+      form={...form,_csrf:token};
+    }
+    return request(path,{form,cookie,origin});
   }
   assert.equal((await call('/health')).status,200);
   assert.equal((await call('/cuenta')).headers.get('location'),'/login');
   assert.equal((await call('/admin')).headers.get('location'),'/login');
-  assert.equal((await call('/registro')).status,200);
+  const register=await call('/registro');
+  assert.equal(register.status,200);
+  assert.match(register.body,/password-visibility.js/);
+  assert.match(register.headers.get('content-security-policy'),/script-src 'self'/);
+  assert.match((await call('/password-visibility.js')).body,/Mostrar/);
+  const missing=await call('/registro',{form:{name:'Test',email:'client@example.invalid',password:PW,confirmation:PW},origin:null,csrf:false});
+  assert.equal(missing.status,403);assert.equal(store.users.size,0);
+  const forged=await call('/registro',{form:{name:'Test',email:'client@example.invalid',password:PW,confirmation:PW,_csrf:'A'.repeat(43)},origin:'null',csrf:false});
+  assert.equal(forged.status,403);assert.equal(store.users.size,0);
   let r=await call('/registro',{form:{name:'Test',email:'client@example.invalid',password:PW,confirmation:PW},origin:'https://untrusted.example.invalid'});
   assert.equal(r.status,403);assert.equal(store.users.size,0);
   r=await call('/registro',{form:{name:'Test',email:'client@example.invalid',password:PW,confirmation:'wrong'}});
   assert.equal(r.status,400);assert.equal(store.users.size,0);
-  r=await call('/registro',{form:{name:'Test <script>',email:'CLIENT@example.invalid',password:PW,confirmation:PW}});
+  r=await call('/registro',{form:{name:'Test <script>',email:'CLIENT@example.invalid',password:PW,confirmation:PW},origin:'null'});
   assert.equal(r.status,200);assert.equal(store.users.size,1);
   assert.notEqual(store.users.get('client@example.invalid').password_hash,PW);
   r=await call('/registro',{form:{name:'Impostor',email:ADMIN,password:PW,confirmation:PW}});
   assert.equal(r.status,200);assert.equal(store.users.size,1);
   r=await call('/login',{form:{email:'client@example.invalid',password:'wrong'}});
   assert.equal(r.status,401);
-  r=await call('/login',{form:{email:'client@example.invalid',password:PW}});
+  r=await call('/login',{form:{email:'client@example.invalid',password:PW},origin:null});
   assert.equal(r.status,303);const raw=r.headers.get('set-cookie');
   assert.match(raw,/HttpOnly/);assert.match(raw,/Secure/);assert.match(raw,/SameSite=Lax/);
   const ck=raw.split(';')[0];assert.ok(store.sessions.has(hashToken(ck.slice(ck.indexOf('=')+1))));
   r=await call('/cuenta',{cookie:ck});assert.equal(r.status,200);assert.ok(r.body.includes('Test &lt;script&gt;'));assert.ok(!r.body.includes('Test <script>'));
   assert.equal((await call('/admin',{cookie:ck})).status,403);
-  r=await call('/logout',{form:{},cookie:ck});assert.equal(r.status,303);
+  const oldForm=await call('/login');
+  const anonToken=oldForm.body.match(/name="_csrf" value="([A-Za-z0-9_-]{43})"/)[1];
+  const badLogout=await call('/logout',{form:{_csrf:anonToken},cookie:ck,origin:null,csrf:false});
+  assert.equal(badLogout.status,403);
+  r=await call('/logout',{form:{},cookie:ck,origin:'null'});assert.equal(r.status,303);
   assert.equal((await call('/cuenta',{cookie:ck})).headers.get('location'),'/login');
   r=await call('/admin/activar',{form:{email:ADMIN,code:'wrong',password:PW,confirmation:PW}});
   assert.equal(r.status,403);
-  r=await call('/admin/activar',{form:{email:ADMIN,code:SECRET,password:PW,confirmation:PW}});
+  r=await call('/admin/activar',{form:{email:ADMIN,code:SECRET,password:PW,confirmation:PW},origin:'null'});
   assert.equal(r.status,200);assert.equal(store.users.get(ADMIN).role,'admin');
   assert.equal((await call('/admin/activar')).status,404);
   assert.equal((await call('/admin/activar',{form:{email:ADMIN,code:SECRET,password:PW,confirmation:PW}})).status,404);
