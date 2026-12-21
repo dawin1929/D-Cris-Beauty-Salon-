@@ -1,7 +1,35 @@
-const { randomBytes, randomUUID, createHash, scrypt, timingSafeEqual } = require('node:crypto');
+const { randomBytes, randomUUID, createHash, createHmac, scrypt, timingSafeEqual } = require('node:crypto');
 const { promisify } = require('node:util');
 const scryptAsync = promisify(scrypt);
 const COOKIE = '__Host-dcris_session';
+const CSRF_COOKIE = '__Host-dcris_csrf';
+const PASSWORD_SCRIPT = `document.querySelectorAll('input[type="password"]').forEach(function(input) {
+  const wrap = document.createElement('span');
+  wrap.className = 'password-wrap';
+  input.parentNode.insertBefore(wrap, input);
+  wrap.appendChild(input);
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'password-toggle';
+  const fieldName = input.name === 'code' ? 'código' : 'contraseña';
+  const label = input.name === 'confirmation' ? 'confirmación de contraseña' : fieldName;
+  function render() {
+    const visible = input.type === 'text';
+    button.setAttribute('aria-label', (visible ? 'Ocultar ' : 'Mostrar ') + label);
+    button.setAttribute('aria-pressed', String(visible));
+    button.title = (visible ? 'Ocultar ' : 'Mostrar ') + label;
+    button.innerHTML = visible
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18M10.6 10.7a2 2 0 002.7 2.7M9.5 5.4A10.7 10.7 0 0112 5c4.8 0 8.5 4 10 7a14 14 0 01-4 4.6M6.2 6.2A15 15 0 002 12c1.5 3 5.2 7 10 7a10 10 0 004-.8"/></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12c1.5-3 5.2-7 10-7s8.5 4 10 7c-1.5 3-5.2 7-10 7S3.5 15 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+  }
+  button.addEventListener('click', function(event) {
+    event.preventDefault();
+    input.type = input.type === 'password' ? 'text' : 'password';
+    render();
+  });
+  render();
+  wrap.appendChild(button);
+});`;
 const TTL = 8 * 60 * 60;
 const PARAMS = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
 const HOME = 'https://d-cris-beauty-salon.onrender.com';
@@ -34,10 +62,15 @@ async function verifyPassword(password, stored = DUMMY) {
   const actual = await derive(password, Buffer.from(parts[1],'hex'));
   return timingSafeEqual(actual, Buffer.from(parts[2],'hex'));
 }
-function cookieToken(req) {
-  const match = (req.headers.cookie || '').split(';').map(x=>x.trim()).find(x=>x.startsWith(COOKIE+'='));
-  const value = match ? match.slice(COOKIE.length+1) : '';
+function readTokenCookie(req,name) {
+  const matches = (req.headers.cookie || '').split(';').map(x=>x.trim()).filter(x=>x.startsWith(name+'='));
+  const value = matches.length === 1 ? matches[0].slice(name.length+1) : '';
   return /^[a-zA-Z0-9_-]{43}$/.test(value) ? value : '';
+}
+function cookieToken(req) { return readTokenCookie(req,COOKIE); }
+function appendCookie(res,value) {
+  const previous = res.getHeader('Set-Cookie');
+  res.setHeader('Set-Cookie',previous ? [...(Array.isArray(previous)?previous:[previous]),value] : value);
 }
 function cookie(value, age=TTL) { return COOKIE+'='+value+'; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age='+age; }
 function escapeHtml(value='') {
@@ -45,7 +78,7 @@ function escapeHtml(value='') {
 }
 function document(title, inner) {
   return '<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#a51b50"><title>'+escapeHtml(title)+' · D’ Cris Beauty Salón</title><style>'+
-  '*{box-sizing:border-box}body{margin:0;background:#fff8f5;color:#432637;font:16px system-ui,sans-serif;padding:24px 18px}main{max-width:520px;margin:0 auto}header{margin:8px 0 24px;text-align:center;font:italic 30px Georgia;color:#98234e}section{border:1px solid #f0dce3;background:#fffdf9;border-radius:24px;padding:26px 22px;box-shadow:0 6px 24px #79203f0b}h1{font:italic 30px Georgia;color:#79203f;margin:0 0 14px}h2{font:600 22px Georgia;color:#79203f}p,li{line-height:1.6}label{font-weight:600;display:grid;gap:6px}form{display:grid;gap:15px}input{font:inherit;padding:13px 12px;border:1px solid #d8a5b7;background:#fff;border-radius:11px;width:100%;min-width:0;color:#432637}button,.btn{font:600 16px system-ui;border:0;border-radius:14px;padding:14px;text-align:center;background:#a51b50;color:white;cursor:pointer;text-decoration:none;display:block;width:100%}a{color:#8e1748;font-weight:600}a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #a51b50;outline-offset:3px}.back{display:block;margin:20px 0;text-align:center}.note{font-size:14px;color:#785064}.message{border-radius:12px;background:#fbe7ee;color:#79203f;padding:12px;margin-bottom:18px}.links{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.row{border-bottom:1px solid #f0dce3;padding:10px 0;overflow-wrap:anywhere}.secondary{background:#fce8ef;color:#8e1748}footer{text-align:center;color:#785064;font-size:13px;margin-top:24px}</style></head><body><main><header>D’ Cris Beauty Salón</header><section>'+inner+'</section><a class="back" href="'+HOME+'">Volver a la página principal</a><footer>Acceso privado · República Dominicana</footer></main></body></html>';
+  '*{box-sizing:border-box}body{margin:0;background:#fff8f5;color:#432637;font:16px system-ui,sans-serif;padding:24px 18px}main{max-width:520px;margin:0 auto}header{margin:8px 0 24px;text-align:center;font:italic 30px Georgia;color:#98234e}section{border:1px solid #f0dce3;background:#fffdf9;border-radius:24px;padding:26px 22px;box-shadow:0 6px 24px #79203f0b}h1{font:italic 30px Georgia;color:#79203f;margin:0 0 14px}h2{font:600 22px Georgia;color:#79203f}p,li{line-height:1.6}label{font-weight:600;display:grid;gap:6px}form{display:grid;gap:15px}input{font:inherit;padding:13px 12px;border:1px solid #d8a5b7;background:#fff;border-radius:11px;width:100%;min-width:0;color:#432637}button,.btn{font:600 16px system-ui;border:0;border-radius:14px;padding:14px;text-align:center;background:#a51b50;color:white;cursor:pointer;text-decoration:none;display:block;width:100%}a{color:#8e1748;font-weight:600}a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #a51b50;outline-offset:3px}.back{display:block;margin:20px 0;text-align:center}.note{font-size:14px;color:#785064}.message{border-radius:12px;background:#fbe7ee;color:#79203f;padding:12px;margin-bottom:18px}.links{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.row{border-bottom:1px solid #f0dce3;padding:10px 0;overflow-wrap:anywhere}.secondary{background:#fce8ef;color:#8e1748}.password-wrap{position:relative;display:block}.password-wrap input{padding-right:54px}.password-toggle{position:absolute;right:6px;top:50%;transform:translateY(-50%);display:grid;place-items:center;width:42px;height:42px;padding:0;background:transparent;color:#8e1748;border-radius:9px}.password-toggle svg{pointer-events:none}footer{text-align:center;color:#785064;font-size:13px;margin-top:24px}</style><script src="/password-visibility.js" defer></script></head><body><main><header>D’ Cris Beauty Salón</header><section>'+inner+'</section><a class="back" href="'+HOME+'">Volver a la página principal</a><footer>Acceso privado · República Dominicana</footer></main></body></html>';
 }
 function notice(msg) { return msg ? '<div class="message" role="status">'+escapeHtml(msg)+'</div>' : ''; }
 function loginPage(msg='') {
@@ -135,8 +168,13 @@ function createHandler(store, config={}) {
   const adminEmail = emailValue(config.adminEmail);
   const adminName = config.adminName || 'Crimely Vargas';
   const setupToken = config.setupToken || '';
+  // Use an independent persistent secret in production. A process-local random
+  // fallback supports development without ever allowing unsigned CSRF tokens.
+  const csrfSecret = config.csrfSecret || randomBytes(32);
+  function csrfSignature(anon,session) {
+    return createHmac('sha256',csrfSecret).update('v1:'+anon+':'+session).digest('base64url');
+  }
   let lastClean = 0;
-  function respond(res,status,body,type='text/html; charset=utf-8') {res.writeHead(status,{'Content-Type':type});res.end(body);}
   function redirect(res,url) {res.writeHead(303,{Location:url});res.end();}
   function userToken(req){const t=cookieToken(req);return t?hashToken(t):null;}
   async function current(req){const t=userToken(req);return t?store.session(t):null;}
@@ -149,16 +187,27 @@ function createHandler(store, config={}) {
       throw new HttpError(429,'Demasiados intentos. Vuelve a intentarlo en unos minutos.');
   }
   return async (req,res) => {
+    const suppliedCsrfCookie = readTokenCookie(req,CSRF_COOKIE);
+    const csrfCookie = suppliedCsrfCookie || randomBytes(32).toString('base64url');
+    const expectedCsrf = csrfSignature(csrfCookie,cookieToken(req));
+    function respond(res,status,body,type='text/html; charset=utf-8') {
+      if (type.startsWith('text/html') && /<form\b/i.test(body)) {
+        if (!suppliedCsrfCookie) appendCookie(res,CSRF_COOKIE+'='+csrfCookie+'; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age='+TTL);
+        body=body.replace(/<form\b[^>]*>/gi,tag=>tag+'<input type="hidden" name="_csrf" value="'+expectedCsrf+'">');
+      }
+      res.writeHead(status,{'Content-Type':type});res.end(body);
+    }
     res.setHeader('Cache-Control','no-store');
-    res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
     res.setHeader('X-Content-Type-Options','nosniff');
-    res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('Referrer-Policy','same-origin');
     res.setHeader('X-Frame-Options','DENY');
     res.setHeader('Strict-Transport-Security','max-age=31536000');
     res.setHeader('X-Robots-Tag','noindex, nofollow');
     let path = '/';
     try {
       path = new URL(req.url, origin).pathname;
+      if (req.method==='GET' && path==='/password-visibility.js') return respond(res,200,PASSWORD_SCRIPT,'application/javascript; charset=utf-8');
       if (req.method==='GET' && path==='/health') {
         try {await store.health();return respond(res,200,JSON.stringify({database:'connected',accounts:'ready'}),'application/json');}
         catch(e){console.error('Account database unavailable:',e.code||'unavailable');return respond(res,503,JSON.stringify({database:'not_ready',accounts:'not_ready'}),'application/json');}
@@ -166,7 +215,10 @@ function createHandler(store, config={}) {
       const routes = ['/','/login','/registro','/cuenta','/admin','/admin/activar','/logout'];
       if (!routes.includes(path)) return respond(res,404,document('No encontrado','<h1>Página no encontrada</h1>'));
       if (!['GET','POST'].includes(req.method)) return respond(res,405,document('No permitido','<h1>Método no permitido</h1>'));
-      if (req.method==='POST' && req.headers.origin!==origin) throw new HttpError(403,'Solicitud no autorizada. Abre la página de acceso e inténtalo de nuevo.');
+      // Some privacy-conscious browsers omit Origin or report 'null'. An explicit
+      // foreign Origin is still rejected; all POSTs also require a valid,
+      // session-bound signed form token, so a missing header is not a bypass.
+      if (req.method==='POST' && req.headers.origin && req.headers.origin!=='null' && req.headers.origin!==origin) throw new HttpError(403,'Solicitud no autorizada. Vuelve a abrir el formulario.');
       await store.ready();
       if (Date.now()-lastClean>60*60*1000) {lastClean=Date.now(); await store.clean();}
       if(req.method==='GET') {
@@ -192,10 +244,11 @@ function createHandler(store, config={}) {
         return respond(res,405,document('No permitido','<h1>Método no permitido</h1>'));
       }
       const f=await readForm(req);
+      if (!suppliedCsrfCookie || typeof f._csrf!=='string' || !/^[a-zA-Z0-9_-]{43}$/.test(f._csrf) || !safeEqual(f._csrf,expectedCsrf)) throw new HttpError(403,'Tu formulario venció o no pudo validarse. Abre el formulario de nuevo e inténtalo otra vez.');
       const email=emailValue(f.email);
       if(path==='/logout') {
         const token=userToken(req);if(token)await store.logout(token);
-        res.setHeader('Set-Cookie',cookie('',0));return redirect(res,'/login');
+        appendCookie(res,cookie('',0));return redirect(res,'/login');
       }
       if(path==='/login'){
         await rate(req,'login',email,8);
@@ -205,7 +258,7 @@ function createHandler(store, config={}) {
         const old=userToken(req);if(old)await store.logout(old);
         const token=randomBytes(32).toString('base64url');
         await store.makeSession(hashToken(token),user.id);
-        res.setHeader('Set-Cookie',cookie(token));
+        appendCookie(res,cookie(token));
         return redirect(res,'/cuenta');
       }
       if(path==='/registro'){
@@ -233,7 +286,9 @@ function createHandler(store, config={}) {
       if (!e.status)console.error('Account request failed:',e.code||'unavailable');
       const msg=e.status?e.message:'El servicio de cuentas no está disponible en este momento. Inténtalo más tarde.';
       if(res.headersSent){res.end();return;}
-      return respond(res,status,document('Aviso','<h1>Un momento</h1>'+notice(msg)+'<p><a href="/login">Volver a iniciar sesión</a></p>'));
+      const retry=['/login','/registro','/admin/activar'].includes(path)?path:'/login';
+      const retryText=retry==='/admin/activar'?'Volver a activar la cuenta':retry==='/registro'?'Volver a crear cuenta':'Volver a iniciar sesión';
+      return respond(res,status,document('Aviso','<h1>Un momento</h1>'+notice(msg)+'<p><a href="'+retry+'">'+retryText+'</a></p>'));
     }
   };
 }
