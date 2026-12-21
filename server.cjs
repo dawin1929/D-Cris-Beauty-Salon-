@@ -5,7 +5,7 @@ const pool=process.env.DATABASE_URL ? new Pool({connectionString:process.env.DAT
 const unavailable={ready:async()=>{throw Error('database unavailable')},health:async()=>{throw Error('database unavailable')}};
 const store=pool?createStore(pool):unavailable;
 pool?.on('error',e=>console.error('Database pool error:',e.code||'unavailable'));
-const server=http.createServer(createHandler(store,{origin:'https://d-cris-beauty-api.onrender.com',adminEmail:process.env.ADMIN_EMAIL,adminName:process.env.ADMIN_NAME,setupToken:process.env.ADMIN_SETUP_TOKEN}));
+const server=http.createServer(createHandler(store,{origin:'https://d-cris-beauty-api.onrender.com',adminEmail:process.env.ADMIN_EMAIL,adminName:process.env.ADMIN_NAME,setupToken:process.env.ADMIN_SETUP_TOKEN,csrfSecret:process.env.CSRF_SECRET}));
 server.requestTimeout=30000;
 server.headersTimeout=10000;
 server.listen(process.env.PORT||3000,'0.0.0.0');
