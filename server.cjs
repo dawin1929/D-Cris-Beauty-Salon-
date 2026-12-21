@@ -1,1 +1,11 @@
-const http=require('node:http');const {Pool}=require('pg');const pool=process.env.DATABASE_URL?new Pool({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000}):null;http.createServer(async(req,res)=>{res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');if(req.method!=='GET'||req.url!=='/health'){res.statusCode=404;return res.end(JSON.stringify({error:'Not found'}));}let ready=false;try{if(pool){await pool.query('SELECT 1');ready=true;}}catch{}res.statusCode=ready?200:503;res.end(JSON.stringify({database:ready?'connected':'not_ready'}));}).listen(process.env.PORT||3000,'0.0.0.0');
+const http=require('node:http');
+const {Pool}=require('pg');
+const {createHandler,createStore}=require('./account.cjs');
+const pool=process.env.DATABASE_URL ? new Pool({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000,statement_timeout:10000,max:5}) : null;
+const unavailable={ready:async()=>{throw Error('database unavailable')},health:async()=>{throw Error('database unavailable')}};
+const store=pool?createStore(pool):unavailable;
+pool?.on('error',e=>console.error('Database pool error:',e.code||'unavailable'));
+const server=http.createServer(createHandler(store,{origin:'https://d-cris-beauty-api.onrender.com',adminEmail:process.env.ADMIN_EMAIL,adminName:process.env.ADMIN_NAME,setupToken:process.env.ADMIN_SETUP_TOKEN}));
+server.requestTimeout=30000;
+server.headersTimeout=10000;
+server.listen(process.env.PORT||3000,'0.0.0.0');
