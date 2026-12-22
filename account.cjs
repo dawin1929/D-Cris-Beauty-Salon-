@@ -1,3 +1,4 @@
+const {ROUTES,createAppointmentStore,appointmentRoute}=require('./appointments.cjs');
 const { randomBytes, randomUUID, createHash, createHmac, scrypt, timingSafeEqual } = require('node:crypto');
 const { promisify } = require('node:util');
 const scryptAsync = promisify(scrypt);
@@ -92,8 +93,8 @@ function setupPage(msg='') {
 }
 function accountPage(user, clients) {
   const isAdmin = user.role === 'admin';
-  const rows = isAdmin ? '<h2>Cuentas de clientes</h2><p class="note">El correo aún no se verifica. No debe usarse como prueba de identidad.</p>'+ (clients.length ? clients.map(c=>'<div class="row"><strong>'+escapeHtml(c.name)+'</strong><br><span class="note">'+escapeHtml(c.email)+'</span></div>').join(''):'<p>No hay clientes registrados todavía.</p>')+'<p class="note">Se muestran las 100 cuentas más recientes.</p>' :
-    '<h2>Mis citas y beneficios</h2><p>Tu cuenta está activa. Por ahora, las citas se solicitan por WhatsApp desde la página principal; el historial de citas y las recompensas todavía no están conectados.</p><a class="btn secondary" href="'+HOME+'/#citas">Solicitar una cita</a>';
+  const rows = isAdmin ? '<h2>Gestión del salón</h2><p><a class="btn" href="/admin/citas">Administrar citas</a></p><p><a class="btn secondary" href="/admin/horarios">Horario del salón</a></p><p><a class="btn secondary" href="/admin/servicios">Servicios y precios</a></p><h2>Cuentas de clientes</h2><p class="note">El correo aún no se verifica. No debe usarse como prueba de identidad.</p>'+ (clients.length ? clients.map(c=>'<div class="row"><strong>'+escapeHtml(c.name)+'</strong><br><span class="note">'+escapeHtml(c.email)+'</span></div>').join(''):'<p>No hay clientes registrados todavía.</p>')+'<p class="note">Se muestran las 100 cuentas más recientes.</p>' :
+    '<h2>Mis citas y beneficios</h2><p>Tu cuenta está activa. Solicita citas y consulta su estado aquí.</p><a class="btn" href="/citas">Mis citas</a><p><a href="'+HOME+'/#citas">Solicitar por WhatsApp</a></p><p class="note">Los beneficios todavía no están disponibles.</p>';
   return document(isAdmin?'Administración':'Mi cuenta','<h1>'+ (isAdmin?'Administración':'Mi cuenta')+'</h1><p>¡Hola, '+escapeHtml(user.name)+'!</p><p class="note">'+escapeHtml(user.email)+'</p>'+rows+'<form action="/logout" method="post" style="margin-top:24px"><button type="submit">Cerrar sesión</button></form>');
 }
 async function readForm(req) {
@@ -112,6 +113,7 @@ async function readForm(req) {
   return result;
 }
 function createStore(pool) {
+  const appointments=createAppointmentStore(pool);
   let initialized = false, pending;
   async function ready() {
     if (initialized) return;
@@ -135,6 +137,7 @@ function createStore(pool) {
           key TEXT PRIMARY KEY, count INTEGER NOT NULL, until_at TIMESTAMPTZ NOT NULL
         );
         CREATE INDEX IF NOT EXISTS dc_auth_limits_expiry ON dc_auth_limits(until_at);`);
+        await appointments.migrate(client);
         await client.query('COMMIT');
         initialized = true;
       } catch(e) { await client.query('ROLLBACK').catch(()=>{}); throw e; }
@@ -143,7 +146,7 @@ function createStore(pool) {
     return pending;
   }
   return {
-    ready,
+    ready,appointments,
     async health(){await ready(); await pool.query('SELECT 1');},
     async rate(key,max) {
       await ready();
@@ -209,10 +212,10 @@ function createHandler(store, config={}) {
       path = new URL(req.url, origin).pathname;
       if (req.method==='GET' && path==='/password-visibility.js') return respond(res,200,PASSWORD_SCRIPT,'application/javascript; charset=utf-8');
       if (req.method==='GET' && path==='/health') {
-        try {await store.health();return respond(res,200,JSON.stringify({database:'connected',accounts:'ready'}),'application/json');}
+        try {await store.health();return respond(res,200,JSON.stringify({database:'connected',accounts:'ready',...(store.appointments?{appointments:'ready'}:{})}),'application/json');}
         catch(e){console.error('Account database unavailable:',e.code||'unavailable');return respond(res,503,JSON.stringify({database:'not_ready',accounts:'not_ready'}),'application/json');}
       }
-      const routes = ['/','/login','/registro','/cuenta','/admin','/admin/activar','/logout'];
+      const routes = ['/','/login','/registro','/cuenta','/admin','/admin/activar','/logout',...ROUTES];
       if (!routes.includes(path)) return respond(res,404,document('No encontrado','<h1>Página no encontrada</h1>'));
       if (!['GET','POST'].includes(req.method)) return respond(res,405,document('No permitido','<h1>Método no permitido</h1>'));
       // Some privacy-conscious browsers omit Origin or report 'null'. An explicit
@@ -221,6 +224,9 @@ function createHandler(store, config={}) {
       if (req.method==='POST' && req.headers.origin && req.headers.origin!=='null' && req.headers.origin!==origin) throw new HttpError(403,'Solicitud no autorizada. Vuelve a abrir el formulario.');
       await store.ready();
       if (Date.now()-lastClean>60*60*1000) {lastClean=Date.now(); await store.clean();}
+      if(ROUTES.includes(path)&&req.method==='GET'){
+        return await appointmentRoute({path,method:req.method,user:await current(req),store:store.appointments,document,escapeHtml,notice,respond:(status,body)=>respond(res,status,body),redirect:url=>redirect(res,url)});
+      }
       if(req.method==='GET') {
         if(path==='/') return redirect(res,'/cuenta');
         if(path==='/login') {
@@ -245,6 +251,10 @@ function createHandler(store, config={}) {
       }
       const f=await readForm(req);
       if (!suppliedCsrfCookie || typeof f._csrf!=='string' || !/^[a-zA-Z0-9_-]{43}$/.test(f._csrf) || !safeEqual(f._csrf,expectedCsrf)) throw new HttpError(403,'Tu formulario venció o no pudo validarse. Abre el formulario de nuevo e inténtalo otra vez.');
+      if(ROUTES.includes(path)){
+        const user=await current(req);
+        return await appointmentRoute({path,method:req.method,user,f,store:store.appointments,document,escapeHtml,notice,respond:(status,body)=>respond(res,status,body),redirect:url=>redirect(res,url),rate:()=>rate(req,'appointments',user.id,30)});
+      }
       const email=emailValue(f.email);
       if(path==='/logout') {
         const token=userToken(req);if(token)await store.logout(token);
@@ -286,8 +296,8 @@ function createHandler(store, config={}) {
       if (!e.status)console.error('Account request failed:',e.code||'unavailable');
       const msg=e.status?e.message:'El servicio de cuentas no está disponible en este momento. Inténtalo más tarde.';
       if(res.headersSent){res.end();return;}
-      const retry=['/login','/registro','/admin/activar'].includes(path)?path:'/login';
-      const retryText=retry==='/admin/activar'?'Volver a activar la cuenta':retry==='/registro'?'Volver a crear cuenta':'Volver a iniciar sesión';
+      const retry=['/login','/registro','/admin/activar',...ROUTES].includes(path)?path:'/login';
+      const retryText=ROUTES.includes(retry)?'Volver al formulario':retry==='/admin/activar'?'Volver a activar la cuenta':retry==='/registro'?'Volver a crear cuenta':'Volver a iniciar sesión';
       return respond(res,status,document('Aviso','<h1>Un momento</h1>'+notice(msg)+'<p><a href="'+retry+'">'+retryText+'</a></p>'));
     }
   };
