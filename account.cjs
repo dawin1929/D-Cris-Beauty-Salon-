@@ -93,8 +93,8 @@ function setupPage(msg='') {
 }
 function accountPage(user, clients) {
   const isAdmin = user.role === 'admin';
-  const rows = isAdmin ? '<h2>Gestión del salón</h2><p><a class="btn" href="/admin/citas">Administrar citas</a></p><p><a class="btn secondary" href="/admin/horarios">Horario del salón</a></p><p><a class="btn secondary" href="/admin/servicios">Servicios y precios</a></p><h2>Cuentas de clientes</h2><p class="note">El correo aún no se verifica. No debe usarse como prueba de identidad.</p>'+ (clients.length ? clients.map(c=>'<div class="row"><strong>'+escapeHtml(c.name)+'</strong><br><span class="note">'+escapeHtml(c.email)+'</span></div>').join(''):'<p>No hay clientes registrados todavía.</p>')+'<p class="note">Se muestran las 100 cuentas más recientes.</p>' :
-    '<h2>Mis citas y beneficios</h2><p>Tu cuenta está activa. Solicita citas y consulta su estado aquí.</p><a class="btn" href="/citas">Mis citas</a><p><a href="'+HOME+'/#citas">Solicitar por WhatsApp</a></p><p class="note">Los beneficios todavía no están disponibles.</p>';
+  const rows = isAdmin ? '<h2>Gestión del salón</h2><p><a class="btn" href="/admin/citas">Administrar citas</a></p><p><a class="btn secondary" href="/admin/horarios">Horario del salón</a></p><p><a class="btn secondary" href="/admin/servicios">Servicios y precios</a></p><p><a class="btn secondary" href="/admin/depositos">Depósito para citas</a></p><h2>Cuentas de clientes</h2><p class="note">El correo aún no se verifica. No debe usarse como prueba de identidad.</p>'+ (clients.length ? clients.map(c=>'<div class="row"><strong>'+escapeHtml(c.name)+'</strong><br><span class="note">'+escapeHtml(c.email)+'</span></div>').join(''):'<p>No hay clientes registrados todavía.</p>')+'<p class="note">Se muestran las 100 cuentas más recientes.</p>' :
+    '<h2>Mis citas y beneficios</h2><p>Tu cuenta está activa. Solicita citas y consulta su estado aquí.</p><a class="btn" href="/citas">Mis citas</a><p><a href="'+HOME+'/#citas">Consultar disponibilidad por WhatsApp</a></p><p class="note">Los beneficios todavía no están disponibles.</p>';
   return document(isAdmin?'Administración':'Mi cuenta','<h1>'+ (isAdmin?'Administración':'Mi cuenta')+'</h1><p>¡Hola, '+escapeHtml(user.name)+'!</p><p class="note">'+escapeHtml(user.email)+'</p>'+rows+'<form action="/logout" method="post" style="margin-top:24px"><button type="submit">Cerrar sesión</button></form>');
 }
 async function readForm(req) {
@@ -212,7 +212,7 @@ function createHandler(store, config={}) {
       path = new URL(req.url, origin).pathname;
       if (req.method==='GET' && path==='/password-visibility.js') return respond(res,200,PASSWORD_SCRIPT,'application/javascript; charset=utf-8');
       if (req.method==='GET' && path==='/health') {
-        try {await store.health();return respond(res,200,JSON.stringify({database:'connected',accounts:'ready',...(store.appointments?{appointments:'ready'}:{})}),'application/json');}
+        try {await store.health();return respond(res,200,JSON.stringify({database:'connected',accounts:'ready',...(store.appointments?{appointments:'ready',deposits:'ready'}:{})}),'application/json');}
         catch(e){console.error('Account database unavailable:',e.code||'unavailable');return respond(res,503,JSON.stringify({database:'not_ready',accounts:'not_ready'}),'application/json');}
       }
       const routes = ['/','/login','/registro','/cuenta','/admin','/admin/activar','/logout',...ROUTES];
