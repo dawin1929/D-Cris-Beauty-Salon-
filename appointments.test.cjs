@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const http=require('node:http');
 const {once}=require('node:events');
 const {createHandler,hashToken}=require('./account.cjs');
-const {SERVICES,checkSlot,checkDate,serviceForm,hoursForm,localNow,createAppointmentStore}=require('./appointments.cjs');
+const {SERVICES,checkSlot,checkDate,serviceForm,hoursForm,localNow,createAppointmentStore,depositForm,depositFor,depositPending,checkDeposit,validateDepositRecord}=require('./appointments.cjs');
 test('13 services and settings validation',()=>{
   assert.equal(SERVICES.length,13);
   assert.ok(SERVICES.includes('Color de pelo'));assert.ok(!SERVICES.some(s=>/uñas/i.test(s)));
@@ -46,9 +46,9 @@ test('HTTP routes enforce customer/admin roles and signed CSRF',async t=>{
   const adminToken='a'.repeat(43),clientToken='b'.repeat(43);
   const admin={id:'admin',role:'admin',name:'Admin',email:'admin@example.invalid'};
   const customer={id:'customer',role:'client',name:'Customer',email:'customer@example.invalid'};
-  const writes=[];
+  const writes=[]; let policy={enabled:false,minimum:null};
   const store={ready:async()=>{},clean:async()=>{},rate:async()=>true,clients:async()=>[],session:async token=>token===hashToken(adminToken)?admin:token===hashToken(clientToken)?customer:null,
-    appointments:{services:async()=>SERVICES.map((name,i)=>({name,id:i+1,duration:30,price:null})),hours:async()=>Array.from({length:7},(_,day)=>({day,is_open:true,opens:540,closes:1020})),list:async()=>[],saveService:async s=>writes.push(s),book:async(u,f)=>writes.push({id:u.id,service:f.service})}};
+    appointments:{getDepositPolicy:async()=>policy,saveDepositPolicy:async p=>{policy=p;writes.push(p);},services:async()=>SERVICES.map((name,i)=>({name,id:i+1,duration:30,price:null})),hours:async()=>Array.from({length:7},(_,day)=>({day,is_open:true,opens:540,closes:1020})),list:async()=>[],saveService:async s=>writes.push(s),book:async(u,f)=>writes.push({id:u.id,service:f.service})}};
   const server=http.createServer(createHandler(store));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>server.close());
   let csrfCookie='';
   async function req(path,token,form){
@@ -68,5 +68,61 @@ test('HTTP routes enforce customer/admin roles and signed CSRF',async t=>{
   const settings=await req('/admin/servicios',adminToken);
   assert.equal(settings.status,200);assert.match(settings.body,/Color de pelo/);assert.match(settings.body,/Pestañas/);
   assert.equal((await req('/admin/servicios',adminToken,{_csrf:csrf(settings),id:'6',duration:'90',price:'1200'})).status,303);
-  assert.deepEqual(writes,[{id:'customer',service:'6'},{id:6,duration:90,price:'1200'}]);
+  const depositSettings=await req('/admin/depositos',adminToken);
+  assert.equal(depositSettings.status,200);assert.match(depositSettings.body,/Desactivado/);
+  assert.equal((await req('/admin/depositos',clientToken)).status,403);
+  assert.equal((await req('/admin/depositos',clientToken,{_csrf:csrf(own),enabled:'on',minimum:'300'})).status,403);
+  assert.equal((await req('/admin/depositos',adminToken,{_csrf:csrf(depositSettings),enabled:'on',minimum:'300'})).status,303);
+  const newForm=await req('/citas',clientToken);assert.match(newForm.body,/Depósito para confirmar citas/);assert.match(newForm.body,/name="deposit_6" value="300.00"/);
+  assert.deepEqual(writes,[{id:'customer',service:'6'},{id:6,duration:90,price:'1200'},{enabled:true,minimum:'300.00'}]);
+  assert.equal((await req('/admin/depositos',adminToken,{_csrf:csrf(depositSettings),minimum:'300'})).status,303);
+  assert.match((await req('/citas',clientToken)).body,/No se exige depósito/);
+});
+
+test('deposit toggle, exact amounts, cap at service price, verification and waiver',()=>{
+  assert.deepEqual(depositForm({enabled:'on',minimum:'250.5'}),{enabled:true,minimum:'250.50'});
+  assert.deepEqual(depositForm({minimum:''}),{enabled:false,minimum:null});
+  assert.throws(()=>depositForm({enabled:'on',minimum:'0'}));
+  assert.throws(()=>depositForm({enabled:'on',minimum:'25.555'}));
+  const p={enabled:true,minimum:'250.50'};
+  assert.equal(depositFor(p,{price:null}),'250.50');
+  assert.equal(depositFor(p,{price:'180.00'}),'180.00');
+  assert.equal(depositFor({...p,enabled:false},{price:'500.00'}),'0.00');
+  const a={status:'pending',deposit_due:'250.50',deposit_received:null,deposit_waived:false};
+  assert.equal(depositPending(a),true);assert.throws(()=>checkDeposit(a),/Primero verifica/);
+  assert.throws(()=>validateDepositRecord(a,{action:'receive',received:'250.49'}),/cubrir/);
+  assert.deepEqual(validateDepositRecord(a,{action:'receive',received:'300.00'}),{waived:false,received:'300.00'});
+  assert.deepEqual(validateDepositRecord(a,{action:'waive'}),{waived:true,received:null});
+  assert.doesNotThrow(()=>checkDeposit({...a,deposit_received:'250.50'}));
+  assert.doesNotThrow(()=>checkDeposit({...a,deposit_waived:true}));
+  assert.doesNotThrow(()=>checkDeposit({deposit_due:'0.00'}));
+  assert.throws(()=>validateDepositRecord({...a,deposit_received:'250.50'},{action:'receive',received:'300.00'}));
+});
+test('store rejects stale deposit amount and blocks confirmation until payment or waiver',async()=>{
+  const log=[];const today=localNow().date;
+  const tomorrow=new Date(new Date(today+'T00:00:00Z').getTime()+86400000).toISOString().slice(0,10), day=new Date(tomorrow+'T00:00:00Z').getUTCDay();
+  const a={id:'11111111-1111-1111-1111-111111111111',status:'pending',date:tomorrow,start_min:600,duration:60,deposit_due:'250.00',deposit_received:null,deposit_waived:false};
+  const c={release(){},async query(sql,args){log.push({sql,args});
+    if(sql.startsWith('SELECT id,name'))return {rows:[{id:6,duration:60,price:'500.00'}]};
+    if(sql.startsWith('SELECT day'))return {rows:[{day,is_open:true,opens:540,closes:1020}]};
+    if(sql.startsWith('SELECT enabled,minimum'))return {rows:[{enabled:true,minimum:'250.00'}]};
+    if(sql.includes('count(*)'))return {rows:[{n:0}]};
+    if(sql.startsWith('SELECT *,appointment_date'))return {rows:[a]};
+    if(sql.startsWith('SELECT * FROM dc_appointments'))return {rows:[a]};
+    return {rows:[],rowCount:0};
+  }};
+  const store=createAppointmentStore({connect:async()=>c});
+  const customer={id:'customer',role:'client'},admin={id:'administrator',role:'admin'};
+  await assert.rejects(store.book(customer,{service:'6',date:tomorrow,time:'10:00',deposit_6:'100.00'}),/depósito ha cambiado/i);
+  assert.ok(!log.some(x=>x.sql.startsWith('INSERT INTO dc_appointments')));
+  await store.book(customer,{service:'6',date:tomorrow,time:'10:00',deposit_6:'250.00'});
+  assert.equal(log.find(x=>x.sql.startsWith('INSERT INTO dc_appointments')).args[7],'250.00');
+  await assert.rejects(store.change(admin,{id:a.id,status:'confirmed'}),/verifica el depósito/);
+  await assert.rejects(store.recordDeposit(customer,{id:a.id,action:'waive'}),/permiso/);
+  await assert.rejects(store.recordDeposit(admin,{id:a.id,action:'receive',received:'5'}),/cubrir/);
+  await store.recordDeposit(admin,{id:a.id,action:'receive',received:'250.00'});
+  assert.deepEqual(log.find(x=>x.sql.startsWith('UPDATE dc_appointments SET deposit_received')).args,[a.id,'250.00',false,admin.id]);
+  a.deposit_received='250.00';
+  await store.change(admin,{id:a.id,status:'confirmed'});
+  assert.ok(log.some(x=>x.sql.startsWith('UPDATE dc_appointments SET status')));
 });
